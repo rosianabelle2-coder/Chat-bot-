@@ -1,0 +1,176 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Default Deny Catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- PHASE 3: Primitives & Helpers ---
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    function isAdmin() { 
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+    
+    function isValidId(id) { 
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); 
+    }
+
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+
+    // --- PHASE 2: Relationship Helpers ---
+    function isPageOwner(pageId) {
+      let page = get(/databases/$(database)/documents/pages/$(pageId));
+      return isSignedIn() && page.data.userId == request.auth.uid;
+    }
+
+    function isDataOwner() {
+      return isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    // --- PHASE 4: Validation Blueprints ---
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'totalCredits']) &&
+             data.uid == request.auth.uid &&
+             data.email is string && data.email.size() <= 256 &&
+             data.totalCredits is number &&
+             (!('role' in data) || data.role in ['user', 'admin']);
+    }
+
+    function isValidPage(data) {
+      return data.keys().hasAll(['userId', 'pageName']) &&
+             data.userId == request.auth.uid &&
+             data.pageName is string && data.pageName.size() <= 100 &&
+             (!('aiEnabled' in data) || data.aiEnabled is bool) &&
+             (!('accessToken' in data) || data.accessToken is string);
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['name', 'price']) &&
+             data.name is string && data.name.size() <= 100 &&
+             data.price is number && data.price >= 0;
+    }
+
+    function isValidChat(data) {
+      return data.keys().hasAll(['updatedAt']) &&
+             data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['text', 'sender', 'createdAt']) &&
+             data.text is string && data.text.size() <= 2000 &&
+             data.sender in ['user', 'bot'] &&
+             data.createdAt is string;
+    }
+
+    function isValidAiTask(data) {
+      return data.keys().hasAll(['pageId', 'userId', 'status', 'text']) &&
+             data.userId == request.auth.uid &&
+             data.status in ['pending', 'processing', 'completed', 'failed', 'ignored'] &&
+             data.text is string && data.text.size() <= 5000;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['productId', 'customerName', 'status', 'createdAt']) &&
+             data.status in ['pending', 'confirmed', 'cancelled'] &&
+             data.customerName is string && data.customerName.size() <= 128 &&
+             (!('confirmationSent' in data) || data.confirmationSent is bool);
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['message', 'scheduledAt', 'recurrence', 'isActive', 'createdAt']) &&
+             data.message is string && data.message.size() <= 2000 &&
+             data.scheduledAt is string &&
+             data.recurrence in ['none', 'daily', 'weekly', 'monthly'] &&
+             data.isActive is bool;
+    }
+
+    // --- RESOURCE MATCHING ---
+
+    // Users
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId) && isValidUser(incoming());
+      allow update: if (isOwner(userId) || isAdmin()) && 
+                    isValidUser(incoming()) &&
+                    incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'totalCredits', 'customGeminiKeys']);
+    }
+
+    // Pages & Sub-collections
+    match /pages/{pageId} {
+      allow read: if isSignedIn() && (resource == null || resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidPage(incoming());
+      allow update: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin()) && isValidPage(incoming());
+      allow delete: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+
+      match /products/{productId} {
+        allow read: if isSignedIn(); // Customers might need to read
+        allow write: if (isPageOwner(pageId) || isAdmin()) && isValidProduct(incoming());
+      }
+
+      match /orders/{orderId} {
+        allow get: if isPageOwner(pageId) || isAdmin();
+        allow list: if isDataOwner();
+        allow create: if isSignedIn() && isValidOrder(incoming());
+        allow update: if (isPageOwner(pageId) || isAdmin()) && 
+                      isValidOrder(incoming()) && 
+                      incoming().diff(existing()).affectedKeys().hasOnly(['status', 'confirmationSent', 'customerNotifiedOfConfirmation']);
+      }
+
+      match /chats/{chatId} {
+        allow get: if isPageOwner(pageId) || isAdmin();
+        allow list: if isDataOwner();
+        allow write: if isPageOwner(pageId) || isAdmin();
+
+        match /messages/{msgId} {
+          allow get: if isPageOwner(pageId) || isAdmin();
+          allow list: if isDataOwner();
+          allow write: if isPageOwner(pageId) || isAdmin();
+        }
+      }
+
+      match /announcements/{announcementId} {
+        allow get: if isPageOwner(pageId) || isAdmin();
+        allow list: if isDataOwner();
+        allow write: if isPageOwner(pageId) || isAdmin();
+      }
+
+      match /qa/{qaId} {
+        allow get: if isPageOwner(pageId) || isAdmin();
+        allow list: if isDataOwner();
+        allow write: if isPageOwner(pageId) || isAdmin();
+      }
+    }
+
+    // AI Tasks
+    match /pending_ai_tasks/{taskId} {
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      // Admin (server) creates them, but user (BotWorker) updates them
+      allow create: if isAdmin(); 
+      allow update: if (isOwner(existing().userId) || isAdmin()) &&
+                    incoming().status in ['processing', 'completed', 'failed'] &&
+                    incoming().diff(existing()).affectedKeys().hasAny(['status', 'response', 'completedAt', 'relayed']);
+      allow delete: if isAdmin();
+    }
+
+    // Support Tickets
+    match /tickets/{ticketId} {
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow get: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && incoming().userId == request.auth.uid;
+      allow update: if isAdmin();
+    }
+
+    // Credit Purchases
+    match /credit_purchases/{purchaseId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && incoming().userId == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+  }
+}

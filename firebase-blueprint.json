@@ -1,0 +1,182 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "User account and platform-wide settings",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "totalCredits": { "type": "number", "description": "Total AI response credits available" },
+        "customGeminiKeys": { "type": "array", "items": { "type": "string" }, "description": "Custom API keys for Gemini to bypass default quota limits" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "totalCredits"]
+    },
+    "PageConnection": {
+      "title": "Facebook Page Connection",
+      "description": "Facebook Page API access and bot status",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "pageId": { "type": "string" },
+        "pageToken": { "type": "string" },
+        "webhookToken": { "type": "string" },
+        "pageName": { "type": "string" },
+        "isActive": { "type": "boolean" },
+        "welcomeMessage": { "type": "string" },
+        "welcomeEnabled": { "type": "boolean" },
+        "aiEnabled": { "type": "boolean" },
+        "qaEnabled": { "type": "boolean" },
+        "fbAdminId": { "type": "string" },
+        "workingHours": {
+          "type": "object",
+          "properties": {
+            "days": { "type": "string" },
+            "openTime": { "type": "string" },
+            "closeTime": { "type": "string" },
+            "offlineMessage": { "type": "string", "description": "Message sent when outside working hours" }
+          }
+        },
+        "aiPersona": { "type": "string", "description": "Custom instructions for the AI behavior" },
+        "aiMaxWords": { "type": "number", "description": "Limit of words per AI response" }
+      }
+    },
+    "Product": {
+      "title": "Catalog Product",
+      "description": "Items sold through the chatbot",
+      "type": "object",
+      "properties": {
+        "pageId": { "type": "string" },
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "price": { "type": "number" },
+        "isFree": { "type": "boolean" },
+        "paymentMethods": { "type": "array", "items": { "type": "object" } },
+        "imageUrl": { "type": "string" },
+        "serviceType": { "type": "string" },
+        "stock": { "type": "number" },
+        "mediaKey": { "type": "string" }
+      }
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer purchase through the chatbot",
+      "type": "object",
+      "properties": {
+        "pageId": { "type": "string" },
+        "userId": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "customerId": { "type": "string", "description": "FB PSID of the customer" },
+        "customerName": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "customerLocation": { "type": "string" },
+        "confirmationSent": { "type": "boolean" },
+        "customerNotifiedOfConfirmation": { "type": "boolean", "description": "Track if customer was notified when order was confirmed" },
+        "paymentProof": {
+          "type": "object",
+          "properties": {
+            "senderNumber": { "type": "string" },
+            "transactionId": { "type": "string" }
+          }
+        },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "CreditPurchase": {
+      "title": "Credit Purchase Request",
+      "description": "User request to buy more AI credits",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "amount": { "type": "number" },
+        "credits": { "type": "number" },
+        "senderNumber": { "type": "string" },
+        "transactionId": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "QuestionAnswer": {
+      "title": "Question/Answer Button",
+      "description": "Predefined buttons for the chatbot",
+      "type": "object",
+      "properties": {
+        "pageId": { "type": "string" },
+        "userId": { "type": "string" },
+        "question": { "type": "string" },
+        "answer": { "type": "string" },
+        "order": { "type": "number" }
+      }
+    },
+    "ChatSession": {
+      "title": "Chat Session",
+      "description": "A conversation with a Facebook user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "lastMsg": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "aiEnabled": { "type": "boolean" }
+      }
+    },
+    "ChatMessage": {
+      "title": "Chat Message",
+      "description": "An individual message in a chat",
+      "type": "object",
+      "properties": {
+        "text": { "type": "string" },
+        "userId": { "type": "string" },
+        "sender": { "type": "string", "enum": ["user", "bot"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "AiTask": {
+      "title": "AI Task",
+      "description": "A pending task for the AI to generate a response",
+      "type": "object",
+      "properties": {
+        "pageId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "text": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "processing", "completed", "failed", "ignored"] },
+        "response": { "type": "string" },
+        "relayed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "Announcement": {
+      "title": "Scheduled Announcement",
+      "description": "Scheduled messages to be broadcasted to active users",
+      "type": "object",
+      "properties": {
+        "message": { "type": "string" },
+        "userId": { "type": "string" },
+        "scheduledAt": { "type": "string", "format": "date-time" },
+        "recurrence": { "type": "string", "enum": ["none", "daily", "weekly", "monthly"] },
+        "isActive": { "type": "boolean" },
+        "lastSentAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  },
+  "firestore": {
+    "users": { "schema": "User", "description": "Global users" },
+    "pages": { "schema": "PageConnection", "description": "FB Page settings" },
+    "pages/{pageId}/products": { "schema": "Product", "description": "Catalog for a page" },
+    "pages/{pageId}/orders": { "schema": "Order", "description": "Orders for a page" },
+    "pages/{pageId}/qa": { "schema": "QuestionAnswer", "description": "Q&A buttons for a page" },
+    "pages/{pageId}/chats": { "schema": "ChatSession", "description": "Conversations for a page" },
+    "pages/{pageId}/chats/{chatId}/messages": { "schema": "ChatMessage", "description": "Messages in a conversation" },
+    "pages/{pageId}/announcements": { "schema": "Announcement", "description": "Scheduled broadcasts" },
+    "credit_purchases": { "schema": "CreditPurchase", "description": "Platform revenue/credit requests" },
+    "pending_ai_tasks": { "schema": "AiTask", "description": "Global AI processing queue" }
+  }
+}
