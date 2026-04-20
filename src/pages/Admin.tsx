@@ -21,8 +21,15 @@ export default function Admin() {
   const [creditRequests, setCreditRequests] = useState<any[]>([]);
   const [tickets, setTickets] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [backendHealth, setBackendHealth] = useState<any>(null);
 
   useEffect(() => {
+    // Check Backend Health
+    fetch("/api/health-check")
+      .then(res => res.json())
+      .then(data => setBackendHealth(data))
+      .catch(err => setBackendHealth({ status: "error", message: "Server unreachable" }));
+
     // Users List
     const unsubUsers = onSnapshot(collection(db, "users"), (snapshot) => {
       setUsers(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
@@ -86,6 +93,25 @@ export default function Admin() {
            </div>
         </div>
       </header>
+
+      {/* Backend Health Status Info (Small Badge) */}
+      <div className="flex flex-wrap gap-4 px-2">
+           {backendHealth ? (
+             <div className={`flex items-center gap-2 px-4 py-2 rounded-2xl border ${backendHealth.status === 'ok' ? 'bg-green-50 border-green-100 text-green-700' : 'bg-red-50 border-red-100 text-red-700'}`}>
+               <div className={`w-2 h-2 rounded-full animate-pulse ${backendHealth.status === 'ok' ? 'bg-green-500' : 'bg-red-500'}`} />
+               <span className="text-[10px] font-bold uppercase tracking-wider">
+                 Serveur {backendHealth.status === 'ok' ? 'Authorisé' : 'Non-Authorisé'}
+               </span>
+               {backendHealth.status !== 'ok' && (
+                 <span className="text-[10px] ml-2 italic">
+                   (Mila ampidirina ny 'FIREBASE_SERVICE_ACCOUNT')
+                 </span>
+               )}
+             </div>
+           ) : (
+             <div className="w-32 h-8 bg-gray-100 animate-pulse rounded-2xl" />
+           )}
+      </div>
 
       <div className="flex gap-4 p-1 bg-gray-100 rounded-2xl w-fit">
         <AdminTab id="users" active={activeTab === "users"} onClick={setActiveTab} label="Utilisateurs" icon={<Users size={18} />} count={users.length} />

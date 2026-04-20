@@ -5,20 +5,51 @@ import { fileURLToPath } from "url";
 import fs from "fs";
 import dotenv from "dotenv";
 import axios from "axios";
-import { initializeApp } from "firebase-admin/app";
+import { initializeApp, cert } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 
 dotenv.config();
 
 // Initialize Firebase Admin
 const firebaseConfig = JSON.parse(fs.readFileSync("./firebase-applet-config.json", "utf-8"));
-initializeApp({
-  projectId: firebaseConfig.projectId,
-});
-const db = getFirestore();
-db.settings({
-  databaseId: firebaseConfig.firestoreDatabaseId,
-});
+
+// Support for FIREBASE_SERVICE_ACCOUNT env var (common for Railway/Production)
+let adminApp: any;
+const serviceAccountVar = process.env.FIREBASE_SERVICE_ACCOUNT;
+
+if (serviceAccountVar) {
+  try {
+    const serviceAccount = JSON.parse(serviceAccountVar);
+    adminApp = initializeApp({
+      credential: cert(serviceAccount),
+      projectId: firebaseConfig.projectId,
+    }, 'admin-app');
+    console.log("[Admin] Initialized using FIREBASE_SERVICE_ACCOUNT.");
+  } catch (err: any) {
+    console.error("[Admin] Failed to parse FIREBASE_SERVICE_ACCOUNT. Falling back to default.");
+    adminApp = initializeApp({
+      projectId: firebaseConfig.projectId,
+    });
+  }
+} else {
+  adminApp = initializeApp({
+    projectId: firebaseConfig.projectId,
+  });
+  console.log("[Admin] Initialized using default credentials (ADC).");
+}
+
+// For Firestore Enterprise/Multiple Databases, pass the app and databaseId
+const db = getFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
+
+// Diagnostic function
+async function checkConnectivity() {
+  try {
+    await db.collection("pages").limit(1).get();
+    return { status: "ok", authorized: !!serviceAccountVar };
+  } catch (err: any) {
+    return { status: "error", code: err.code, message: err.message, authorized: !!serviceAccountVar };
+  }
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,6 +57,14 @@ const __dirname = path.dirname(__filename);
 async function startServer() {
   const app = express();
   const PORT = 3000;
+
+  app.use(express.json());
+
+  // Health check endpoint for diagnostic
+  app.get("/api/health-check", async (req, res) => {
+    const health = await checkConnectivity();
+    res.json(health);
+  });
 
   // --- ORDER CONFIRMATION WORKER ---
   // Listen for NEW orders in any page and send a confirmation to the customer
@@ -95,80 +134,89 @@ async function startServer() {
   setInterval(async () => {
     try {
       const now = new Date();
-      // Fetch all active announcements across all pages
-      const pagesSnap = await db.collection("pages").get();
       
+      // We'll scan page by page to avoid potential "PERMISSION_DENIED" 
+      // issues with collectionGroup in some restricted IAM environments.
+      const pagesSnap = await db.collection("pages").get();
+      if (pagesSnap.empty) return;
+
       for (const pageDoc of pagesSnap.docs) {
         const pageId = pageDoc.id;
-        const pageData = pageDoc.data();
-        const token = pageData.accessToken || pageData.pageToken;
+        const pageData = pageDoc.data() as any;
         
+        // Skip if page is inactive or missing token
+        const token = pageData.accessToken || pageData.pageToken;
         if (!token || !pageData.isActive) continue;
 
-        const announcementsSnap = await db.collection("pages").doc(pageId).collection("announcements")
-          .where("isActive", "==", true)
-          .where("scheduledAt", "<=", now.toISOString())
-          .get();
+        try {
+          // Fetch due announcements for this specific page
+          const announcementsSnap = await pageDoc.ref.collection("announcements")
+            .where("isActive", "==", true)
+            .where("scheduledAt", "<=", now.toISOString())
+            .get();
 
-        for (const annDoc of announcementsSnap.docs) {
-          const ann = annDoc.data();
-          console.log(`Broadcasting announcement: "${ann.message}" for page: ${pageData.pageName}`);
+          for (const annDoc of announcementsSnap.docs) {
+            const ann = annDoc.data();
+            console.log(`[Worker] Broadcasting: "${ann.message}" for page: ${pageData.pageName}`);
 
-          // Fetch all chat recipients for this page
-          const chatsSnap = await db.collection("pages").doc(pageId).collection("chats").get();
-          
-          for (const chatDoc of chatsSnap.docs) {
-            const recipientId = chatDoc.id; // PSID
+            // Fetch all chat recipients for this page
+            const chatsSnap = await pageDoc.ref.collection("chats").get();
             
-            try {
-              // Send message to customer
-              await axios.post(`https://graph.facebook.com/v19.0/me/messages?access_token=${token}`, {
-                recipient: { id: recipientId },
-                messaging_type: "MESSAGE_TAG",
-                tag: "CONFIRMED_EVENT_UPDATE", 
-                message: { text: ann.message }
-              });
+            for (const chatDoc of chatsSnap.docs) {
+              const recipientId = chatDoc.id; // PSID
+              
+              try {
+                // Send message to customer
+                await axios.post(`https://graph.facebook.com/v19.0/me/messages?access_token=${token}`, {
+                  recipient: { id: recipientId },
+                  messaging_type: "MESSAGE_TAG",
+                  tag: "CONFIRMED_EVENT_UPDATE", 
+                  message: { text: ann.message }
+                });
 
-              // Log in chat history
-              await db.collection("pages").doc(pageId).collection("chats").doc(recipientId).collection("messages").add({
-                text: ann.message,
-                userId: pageData.userId,
-                sender: "bot",
-                createdAt: new Date().toISOString()
-              });
+                // Log in chat history
+                await pageDoc.ref.collection("chats").doc(recipientId).collection("messages").add({
+                  text: ann.message,
+                  userId: pageData.userId,
+                  sender: "bot",
+                  createdAt: new Date().toISOString()
+                });
 
-            } catch (sendErr: any) {
-              console.error(`Failed to broadcast announcement to ${recipientId}:`, sendErr.response?.data || sendErr.message);
+              } catch (sendErr: any) {
+                console.error(`[Worker] Failed to broadcast to ${recipientId}:`, sendErr.response?.data || sendErr.message);
+              }
+            }
+
+            // Handle recurrence and update announcement
+            let nextSchedule: Date | null = null;
+            const currentSchedule = new Date(ann.scheduledAt);
+
+            if (ann.recurrence === 'daily') {
+              nextSchedule = new Date(currentSchedule.getTime() + 24 * 60 * 60 * 1000);
+            } else if (ann.recurrence === 'weekly') {
+              nextSchedule = new Date(currentSchedule.getTime() + 7 * 24 * 60 * 60 * 1000);
+            } else if (ann.recurrence === 'monthly') {
+              nextSchedule = new Date(currentSchedule);
+              nextSchedule.setMonth(nextSchedule.getMonth() + 1);
+            }
+
+            if (nextSchedule) {
+              await annDoc.ref.update({
+                scheduledAt: nextSchedule.toISOString(),
+                lastSentAt: now.toISOString()
+              });
+            } else {
+              await annDoc.ref.update({
+                isActive: false,
+                lastSentAt: now.toISOString()
+              });
             }
           }
-
-          // Handle recurrence and update announcement
-          let nextSchedule: Date | null = null;
-          const currentSchedule = new Date(ann.scheduledAt);
-
-          if (ann.recurrence === 'daily') {
-            nextSchedule = new Date(currentSchedule.getTime() + 24 * 60 * 60 * 1000);
-          } else if (ann.recurrence === 'weekly') {
-            nextSchedule = new Date(currentSchedule.getTime() + 7 * 24 * 60 * 60 * 1000);
-          } else if (ann.recurrence === 'monthly') {
-            nextSchedule = new Date(currentSchedule);
-            nextSchedule.setMonth(nextSchedule.getMonth() + 1);
-          }
-
-          if (nextSchedule) {
-            await annDoc.ref.update({
-              scheduledAt: nextSchedule.toISOString(),
-              lastSentAt: now.toISOString()
-            });
-          } else {
-            await annDoc.ref.update({
-              isActive: false,
-              lastSentAt: now.toISOString()
-            });
-          }
+        } catch (pageErr: any) {
+          console.error(`[Worker] Error processing announcements for page ${pageId}:`, pageErr.message);
         }
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Announcement Worker Error:", err.message);
     }
   }, 60000); // Once per minute

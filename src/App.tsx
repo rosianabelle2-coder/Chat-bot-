@@ -72,7 +72,16 @@ export default function App() {
 
   const login = async () => {
     const provider = new GoogleAuthProvider();
-    await signInWithPopup(auth, provider);
+    try {
+      await signInWithPopup(auth, provider);
+    } catch (error: any) {
+      console.error("Login error:", error);
+      if (error.code === "auth/unauthorized-domain") {
+        alert("Erreur : Ce domaine n'est pas autorisé dans Firebase. Veuillez ajouter votre URL Railway dans 'Authorized domains' sur la console Firebase.");
+      } else {
+        alert("Erreur de connexion : " + (error.message || "Une erreur est survenue."));
+      }
+    }
   };
 
   const logout = () => signOut(auth);
